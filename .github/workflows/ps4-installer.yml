@@ -40,7 +40,9 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install pyinstaller==6.11.1
-          pyinstaller --onefile --windowed --name Portal2-PS4-Installer-Windows tools/ps4/installer/launcher.py
+          $dir = 'tools/ps4/installer'
+          pyinstaller --onefile --windowed --name Portal2-PS4-Installer-Windows --icon "$dir/launcher.ico" `
+            --add-data "$dir/launcher_art.png;." --add-data "$dir/launcher_icon.png;." "$dir/launcher.py"
       - uses: actions/upload-artifact@v4
         with:
           name: Portal2-PS4-Installer-Windows

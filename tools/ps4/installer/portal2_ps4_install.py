@@ -133,6 +133,12 @@ def T(es, en):
 GUI = False
 AUTO_YES = False
 PROGRESS = None          # PROGRESS(fraction 0..1, text) during uploads
+STEP = None              # STEP(name) when a phase starts: connect, download, check, upload_game, build, upload_app, finish
+
+
+def phase(name):
+    if STEP:
+        STEP(name)
 
 
 def no_window():
@@ -811,6 +817,7 @@ def main(argv=None):
             % ', '.join(lang_name(l) for l in unreachable))
 
     host = None
+    phase('connect')
     if not a.check_only:
         host = a.ps4 or pick_ps4(last.get('ps4'))
         try:
@@ -839,6 +846,7 @@ def main(argv=None):
                            'steamcmd': a.steamcmd or last.get('steamcmd')})
 
     base_roots = [local] if local else []
+    phase('download')
     if to_download:
         exe = steamcmd_path(a.work, a.steamcmd or last.get('steamcmd'))
         try:
@@ -868,6 +876,7 @@ def main(argv=None):
         for l in voice_langs:
             lang_roots.setdefault(l, depot_dir(exe, VOICE_DEPOTS[l][0]))
 
+    phase('check')
     bad = check(base_roots, lang_roots, languages)
     if bad:
         sys.exit(T('Los archivos no están bien:\n  ', 'The files are not right:\n  ') + '\n  '.join(bad))
@@ -877,6 +886,7 @@ def main(argv=None):
         say(T('Listo (sin subir nada: --check-only).', 'Done (nothing uploaded: --check-only).'))
         return 0
 
+    phase('upload_game')
     uploads = []
     for root in base_roots:
         for folder in BASE_FOLDERS:
@@ -902,6 +912,7 @@ def main(argv=None):
         (T('el de la PS4', "the PS4's") if game_language == 'auto' else lang_name(game_language)))
 
     # Game files (game.so, prep/, mods/, padspeaker/): built here from the player's own copy, never shipped.
+    phase('build')
     app = os.path.join(a.work, 'app')
     stamp = {'version': VERSION, 'languages': sorted(l for l in languages if l in VOICE_DEPOTS)}
     stamp_path = os.path.join(a.work, 'app-build.json')
@@ -920,6 +931,7 @@ def main(argv=None):
         build_game_files(a.work, game_dirs, app, a.jobs)
         with open(stamp_path, 'w', encoding='utf-8') as f:
             json.dump(stamp, f)
+    phase('upload_app')
     files = [(l, r) for l, r in walk_files(app, REMOTE_APP) if not r.endswith('/version.txt')]
     local_version = open(os.path.join(app, 'version.txt'), encoding='utf-8').read() \
         if os.path.isfile(os.path.join(app, 'version.txt')) else ''
@@ -927,6 +939,7 @@ def main(argv=None):
     upload(host, files, force=not same)
     ftp_write(host, REMOTE_APP + '/version.txt', local_version.encode('utf-8'))
 
+    phase('finish')
     pkg = find_pkg(a.pkg)
     if pkg and yes(T('¿Subir también %s a %s (para instalarlo con GoldHEN)?', 'Also upload %s to %s (to install it '
                      'with GoldHEN)?') % (os.path.basename(pkg), REMOTE_PKG_DIR)):

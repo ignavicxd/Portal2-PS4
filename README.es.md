@@ -33,19 +33,42 @@ Rendimiento medido (contador de FPS del juego):
 
 ## Funciones
 
-- **El juego real**: el código de Valve, con sus menús, mapas, partidas y selección de capítulos.
-- **DualShock 4**: botones de PlayStation en pantalla y en las opciones del mando, vibración, y las frases
-  de GLaDOS como PotatOS, la pistola de portales y los avisos por el **parlante del mando**.
-- **Cooperativo en pantalla dividida**: Cooperativo en el menú principal entra directo a pantalla dividida
-  con dos DualShock 4.
-- **Idiomas**: voces y textos en inglés, español, francés, alemán y ruso; textos y subtítulos en italiano,
-  portugués, polaco, japonés, chino, coreano y más (con voces en inglés). El juego sigue el idioma de la PS4
-  o uno que elijas.
-- **Sonido envolvente 5.1** y voces MP3 de Miles.
-- **Menús sin opciones online**: se ocultan las que necesitan internet (tienda de Steam, workshop,
-  cooperativo online).
-- **Aprovecha toda la consola**: los hilos del juego se reparten entre los núcleos de la CPU, y el build
-  está optimizado con perfiles (PGO).
+Lo que este port agrega al juego, todo funcionando en la consola:
+
+**El juego**
+- Los binarios Linux de Valve recompilados de antemano para la CPU de la PS4 (sin emulación al jugar),
+  con optimización guiada por perfiles y el código más usado agrupado.
+- Gráficos con DXVK (Direct3D 9 → Vulkan) y Mesa RADV en la GPU de la PS4, 1080p, VSync, y los cuadros
+  los presenta la propia GPU.
+- Usa todos los núcleos de la CPU: los hilos del juego corren en paralelo, con un hilo aparte para dibujar.
+- Manejo de memoria hecho para la consola: el cooperativo en pantalla dividida ya no se queda sin memoria.
+- Contador de FPS en pantalla (`+cl_showfps 0` en `launch.args` lo oculta).
+
+**DualShock 4**
+- Botones de PlayStation en todo el juego (el arte de PS3 del propio Portal 2, con OPTIONS y el panel
+  táctil del DualShock 4) y la disposición de PS3 en las opciones del mando.
+- Vibración.
+- Parlante del mando: las frases de GLaDOS como PotatOS, la pistola de portales y los avisos suenan en el
+  mando.
+
+**Cooperativo**
+- Cooperativo en el menú principal entra directo a pantalla dividida con dos DualShock 4, cada uno con sus
+  sticks.
+
+**Sonido e idiomas**
+- Sonido envolvente 5.1 por la salida de 8 canales de la PS4, voces MP3 de Portal 2.
+- Voces y textos en inglés, español, francés, alemán y ruso; textos y subtítulos en 22 idiomas más, con
+  voces en inglés.
+- El juego arranca en el idioma del sistema de la PS4, o en el que fijes en el instalador.
+
+**Menús**
+- Se ocultan las opciones que necesitan internet (tienda de Steam, workshop y cámaras de la comunidad,
+  cooperativo online, cómic web); los archivos del juego no se tocan (los cambios van en un archivo aparte).
+
+**Instalador**
+- Una ventana que encuentra la PS4, baja la versión exacta de Portal 2 con SteamCMD, comprueba los
+  archivos, arma los archivos del juego en WSL y sube todo; si se corta sigue donde quedó y solo rehace lo
+  que cambió.
 
 ## Qué necesitás
 
@@ -56,10 +79,12 @@ Rendimiento medido (contador de FPS del juego):
 
 ## Instalación
 
+![El instalador](docs/installer.png)
+
 1. En **Releases** bajá `Portal2-PS4.pkg` y `Portal2-PS4-Installer-Windows.exe` y ponelos en la misma
    carpeta.
-2. Abrí el instalador. Tocá **Buscar** para encontrar la PS4, escribí tu usuario de Steam, marcá tus
-   idiomas y tocá **INSTALAR**. El instalador:
+2. Abrí el instalador y seguí sus cuatro pasos: **PS4** (encuentra la consola solo), **Steam** (tu
+   usuario), **Idiomas** e **Instalar**. El instalador:
    - baja Portal 2 con **SteamCMD**, la herramienta oficial de Valve (SteamCMD abre su propia ventana para
      tu contraseña y el código de Steam Guard; el instalador nunca los ve);
    - instala **WSL** (Ubuntu 24.04) si hace falta y arma los archivos del juego con tu copia

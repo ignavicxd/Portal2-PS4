@@ -1,33 +1,48 @@
 #!/usr/bin/env python3
 """Portal 2 for PS4: the installer's window (released as Portal2-PS4-Installer-Windows.exe).
 
-A front end for portal2_ps4_install.py: the player fills in the PS4, the Steam account and the languages,
-presses Install, and follows the steps, the progress bar and the log here. SteamCMD opens its own console
-window when it needs the Steam password or Steam Guard code, so this program never sees them.
+A step-by-step front end for portal2_ps4_install.py, drawn around the package's red ring: welcome, PS4,
+Steam, languages, then the installation with each stage ticked off as it finishes. SteamCMD opens its own
+console window when it needs the Steam password or Steam Guard code, so this program never sees them.
 """
 import os
 import queue
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import portal2_ps4_install as core  # noqa: E402
 
 T = core.T
-BG, PANEL, TEXT, MUTED = '#101418', '#1a2027', '#e8edf2', '#8a96a3'
-BLUE, ORANGE = '#3fa9f5', '#ff9a2e'
+BG = '#0e0e0f'          # make_launcher_art.py BACKGROUND
+RED = '#e3262f'         # the ring
+RED_DARK = '#7a1519'
+TEXT = '#ededed'
+MUTED = '#8d8d90'
+DIM = '#4a4a4e'
+LINE = '#232326'
 WORK = os.path.join(os.path.expanduser('~'), 'Portal2PS4Installer')
-# What the project has been tested on (README.md "Status" has the details).
-TESTED_ES = ('Probado en: PS4 modelo base (no Pro), firmware 12.50, GoldHEN.   Rendimiento: menús 60 fps, '
-             'campaña 38-59 fps, co-op en pantalla dividida 15-25 fps.')
-TESTED_EN = ('Tested on: base PS4 (not Pro), firmware 12.50, GoldHEN.   Performance: menus 60 fps, '
-             'campaign 38-59 fps, split-screen co-op 15-25 fps.')
+HERE = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+FONT = 'Bahnschrift'    # Windows 10/11; Tk falls back to the default font elsewhere
+
+TESTED = T('Probado en PS4 modelo base · firmware 12.50 · GoldHEN',
+           'Tested on a base PS4 · firmware 12.50 · GoldHEN')
+STAGES = [('connect', T('Conectar con la PS4', 'Connect to the PS4')),
+          ('download', T('Bajar Portal 2 de Steam', 'Download Portal 2 from Steam')),
+          ('check', T('Comprobar los archivos', 'Check the files')),
+          ('upload_game', T('Subir el juego a la PS4', 'Upload the game to the PS4')),
+          ('build', T('Armar los archivos para la PS4', 'Build the PS4 game files')),
+          ('upload_app', T('Subir los archivos armados', 'Upload the built files')),
+          ('finish', T('Idioma y paquete', 'Language and package'))]
+# Shorter names for the language chips.
+SHORT = {'latam': T('Español latino', 'Latin Spanish'), 'brazilian': T('Portugués (BR)', 'Portuguese (BR)'),
+         'schinese': T('Chino simpl.', 'Chinese (simp.)'), 'tchinese': T('Chino trad.', 'Chinese (trad.)')}
 
 
 class Output:
-    """sys.stdout of the worker thread: lines go to the window's log."""
+    """sys.stdout while the window is open: complete lines go to the event queue."""
 
     def __init__(self, events):
         self.events = events
@@ -38,7 +53,7 @@ class Output:
         while '\n' in self.pending:
             line, self.pending = self.pending.split('\n', 1)
             if line.strip():
-                self.events.put(('log', line))
+                self.events.put(('log', line.rstrip()))
         return len(text)
 
     def flush(self):
@@ -48,275 +63,384 @@ class Output:
         return False
 
 
+def label(parent, text='', size=11, color=TEXT, weight='', **kw):
+    return tk.Label(parent, text=text, bg=BG, fg=color, font=(FONT, size, weight) if weight else (FONT, size),
+                    justify='left', anchor='w', **kw)
+
+
+def button(parent, text, command, primary=True):
+    return tk.Button(parent, text=text, command=command, relief='flat', bd=0, cursor='hand2', padx=22, pady=8,
+                     font=(FONT, 12, 'bold') if primary else (FONT, 10),
+                     bg=RED if primary else LINE, fg='#ffffff' if primary else TEXT,
+                     activebackground='#ff4a52' if primary else '#303034', activeforeground='#ffffff',
+                     disabledforeground='#9a6064' if primary else DIM)
+
+
 class Launcher:
     def __init__(self, root):
         self.root = root
         self.events = queue.Queue()
-        self.busy = False
-        # No console behind the window: everything printed goes to the log (also from search threads).
-        sys.stdout = sys.stderr = Output(self.events)
+        sys.stdout = sys.stderr = Output(self.events)   # no console behind the window
         core.GUI = True
         self.settings = core.load_settings(WORK)
+        self.ps4 = tk.StringVar(value=self.settings.get('ps4') or '')
+        self.steam_user = tk.StringVar(value=self.settings.get('steam_user') or '')
+        self.local = tk.StringVar()
+        chosen = set(self.settings.get('languages') or ['english', 'spanish' if core.ES else 'english'])
+        self.language_vars = {c: tk.BooleanVar(value=c in chosen or c == 'english') for c in core.LANGUAGES}
+        self.game_language = self.settings.get('game_language', 'auto')
+        self.stage = None
+
         root.title('Portal 2 PS4')
         root.configure(bg=BG)
-        root.minsize(820, 700)
+        root.geometry('1000x700')
+        root.resizable(False, False)
         self.style()
-        self.build()
+        try:
+            self.art = tk.PhotoImage(file=os.path.join(HERE, 'launcher_art.png'))
+            tk.Label(root, image=self.art, bg=BG, bd=0).place(x=0, y=0)
+        except tk.TclError:
+            pass
+        self.rail = tk.Frame(root, bg=BG)
+        self.rail.place(x=420, y=34)
+        self.page = tk.Frame(root, bg=BG)
+        self.page.place(x=420, y=96, width=550, height=575)
+        self.show_welcome()
         root.after(100, self.poll)
-
-    # ------------------------------------------------------------ look
 
     def style(self):
         s = ttk.Style(self.root)
         s.theme_use('clam')
-        s.configure('.', background=BG, foreground=TEXT, fieldbackground=PANEL, font=('Segoe UI', 10))
-        s.configure('Panel.TFrame', background=PANEL)
-        s.configure('Panel.TLabel', background=PANEL, foreground=TEXT)
-        s.configure('Muted.TLabel', background=PANEL, foreground=MUTED, font=('Segoe UI', 9))
-        s.configure('Head.TLabel', background=PANEL, foreground=BLUE, font=('Segoe UI Semibold', 11))
-        s.configure('Panel.TCheckbutton', background=PANEL, foreground=TEXT)
-        s.map('Panel.TCheckbutton', background=[('active', PANEL)])
-        s.configure('Voice.TCheckbutton', background=PANEL, foreground=ORANGE)
-        s.map('Voice.TCheckbutton', background=[('active', PANEL)])
-        s.configure('TEntry', foreground=TEXT, insertcolor=TEXT)
-        s.configure('TCombobox', foreground=TEXT, arrowcolor=TEXT, background='#2a333d')
-        s.map('TCombobox', fieldbackground=[('readonly', PANEL)], foreground=[('readonly', TEXT)],
-              selectbackground=[('readonly', PANEL)], selectforeground=[('readonly', TEXT)])
-        self.root.option_add('*TCombobox*Listbox.background', PANEL)
+        s.configure('Red.Horizontal.TProgressbar', troughcolor=LINE, background=RED, bordercolor=LINE,
+                    lightcolor=RED, darkcolor=RED, thickness=6)
+        s.configure('TCombobox', fieldbackground=LINE, background=LINE, foreground=TEXT, arrowcolor=TEXT,
+                    bordercolor=LINE, lightcolor=LINE, darkcolor=LINE)
+        s.map('TCombobox', fieldbackground=[('readonly', LINE)], foreground=[('readonly', TEXT)],
+              selectbackground=[('readonly', LINE)], selectforeground=[('readonly', TEXT)])
+        self.root.option_add('*TCombobox*Listbox.background', LINE)
         self.root.option_add('*TCombobox*Listbox.foreground', TEXT)
-        self.root.option_add('*TCombobox*Listbox.selectBackground', BLUE)
-        s.configure('Vertical.TScrollbar', background='#2a333d', troughcolor=PANEL, arrowcolor=MUTED, borderwidth=0)
-        s.configure('Small.TButton', background='#2a333d', foreground=TEXT, borderwidth=0, padding=(10, 4))
-        s.map('Small.TButton', background=[('active', '#36414d'), ('disabled', '#20262d')])
-        s.configure('Big.TButton', background=ORANGE, foreground='#101418', font=('Segoe UI Semibold', 13),
-                    borderwidth=0, padding=(24, 10))
-        s.map('Big.TButton', background=[('active', '#ffb05c'), ('disabled', '#5a4a38')])
-        s.configure('Bar.Horizontal.TProgressbar', troughcolor=PANEL, background=BLUE, borderwidth=0, thickness=10)
+        self.root.option_add('*TCombobox*Listbox.selectBackground', RED)
 
-    def panel(self, parent, title):
-        frame = ttk.Frame(parent, style='Panel.TFrame', padding=(14, 10))
-        ttk.Label(frame, text=title, style='Head.TLabel').pack(anchor='w', pady=(0, 6))
-        return frame
+    # ------------------------------------------------------------ frame of every page
 
-    # ------------------------------------------------------------ layout
+    def steps(self, current):
+        for child in self.rail.winfo_children():
+            child.destroy()
+        names = ['PS4', 'Steam', T('Idiomas', 'Languages'), T('Instalar', 'Install')]
+        for n, name in enumerate(names, 1):
+            color = RED if n == current else (TEXT if n < current else DIM)
+            label(self.rail, '%02d  %s' % (n, name.upper()), 10, color, 'bold').pack(side='left', padx=(0, 26))
 
-    def build(self):
-        head = tk.Frame(self.root, bg=BG)
-        head.pack(fill='x', padx=20, pady=(18, 8))
-        tk.Label(head, text='PORTAL 2', bg=BG, fg=TEXT, font=('Segoe UI Black', 26)).pack(side='left')
-        tk.Label(head, text='  para PS4' if core.ES else '  for PS4', bg=BG, fg=ORANGE,
-                 font=('Segoe UI Semibold', 16)).pack(side='left', pady=(10, 0))
-        tk.Label(head, text=core.VERSION, bg=BG, fg=MUTED, font=('Segoe UI', 9)).pack(side='right', pady=(14, 0))
-        tk.Label(self.root, text=T('Instala tu copia de Portal 2 de Steam en una PS4 con GoldHEN.',
-                                   'Installs your Steam copy of Portal 2 on a PS4 with GoldHEN.'),
-                 bg=BG, fg=MUTED, font=('Segoe UI', 10)).pack(anchor='w', padx=22)
-        strip = tk.Frame(self.root, bg=PANEL)
-        strip.pack(fill='x', padx=20, pady=(10, 0))
-        tk.Label(strip, text=T(TESTED_ES, TESTED_EN), bg=PANEL, fg=TEXT, font=('Segoe UI', 9), justify='left',
-                 anchor='w').pack(fill='x', padx=12, pady=6)
+    def clear(self, step):
+        for child in self.page.winfo_children():
+            child.destroy()
+        self.steps(step)
+        return self.page
 
-        body = tk.Frame(self.root, bg=BG)
-        body.pack(fill='both', expand=True, padx=20, pady=10)
-        left = tk.Frame(body, bg=BG)
-        left.pack(side='left', fill='y')
-        right = tk.Frame(body, bg=BG)
-        right.pack(side='left', fill='both', expand=True, padx=(12, 0))
+    def heading(self, page, title, text=None):
+        label(page, title, 24, TEXT).pack(anchor='w')
+        if text:
+            label(page, text, 11, MUTED, wraplength=530).pack(anchor='w', pady=(6, 0))
 
-        # PS4
-        box = self.panel(left, 'PS4')
-        box.pack(fill='x', pady=(0, 10))
-        row = ttk.Frame(box, style='Panel.TFrame')
-        row.pack(fill='x')
-        self.ps4 = tk.StringVar(value=self.settings.get('ps4') or '')
-        ttk.Entry(row, textvariable=self.ps4, width=18).pack(side='left')
-        self.find_button = ttk.Button(row, text=T('Buscar', 'Search'), style='Small.TButton', command=self.search)
-        self.find_button.pack(side='left', padx=(8, 0))
-        self.ps4_note = ttk.Label(box, text=T('FTP de GoldHEN prendido (puerto 2121)', "GoldHEN's FTP on (port 2121)"),
-                                  style='Muted.TLabel')
-        self.ps4_note.pack(anchor='w', pady=(6, 0))
+    def footer(self, page, back=None, next_text=None, next_command=None):
+        bar = tk.Frame(page, bg=BG)
+        bar.pack(side='bottom', fill='x')
+        if back:
+            button(bar, T('← Atrás', '← Back'), back, primary=False).pack(side='left')
+        if next_command:
+            button(bar, next_text, next_command).pack(side='right')
+        return bar
 
-        # Steam
-        box = self.panel(left, 'Steam')
-        box.pack(fill='x', pady=(0, 10))
-        ttk.Label(box, text=T('Usuario (la contraseña se escribe en SteamCMD)', 'User (the password goes into SteamCMD)'),
-                  style='Muted.TLabel').pack(anchor='w')
-        self.steam_user = tk.StringVar(value=self.settings.get('steam_user') or '')
-        ttk.Entry(box, textvariable=self.steam_user, width=28).pack(anchor='w', pady=(4, 8))
-        self.local = tk.StringVar()
-        row = ttk.Frame(box, style='Panel.TFrame')
-        row.pack(fill='x')
-        ttk.Button(row, text=T('Usar carpeta ya bajada...', 'Use a downloaded folder...'), style='Small.TButton',
-                   command=self.pick_local).pack(side='left')
-        ttk.Label(box, textvariable=self.local, style='Muted.TLabel', wraplength=250).pack(anchor='w', pady=(4, 0))
+    def entry(self, parent, variable, width=24):
+        e = tk.Entry(parent, textvariable=variable, width=width, bg=LINE, fg=TEXT, insertbackground=TEXT,
+                     relief='flat', font=(FONT, 13), highlightthickness=1, highlightbackground=LINE,
+                     highlightcolor=RED)
+        e.pack(anchor='w', ipady=6, ipadx=6)
+        return e
 
-        # Game language
-        box = self.panel(left, T('Idioma del juego', 'Game language'))
-        box.pack(fill='x', pady=(0, 10))
-        self.game_language = tk.StringVar()
-        self.game_language_box = ttk.Combobox(box, textvariable=self.game_language, state='readonly', width=30)
-        self.game_language_box.pack(anchor='w')
+    # ------------------------------------------------------------ pages
 
-        # Languages
-        box = self.panel(right, T('Idiomas', 'Languages'))
-        box.pack(fill='x')
-        ttk.Label(box, text=T('Naranja: voces y textos (~750 MB). Blanco: solo textos y subtítulos, voces en inglés.',
-                              'Orange: voices and text (~750 MB). White: text and subtitles only, english voices.'),
-                  style='Muted.TLabel', wraplength=620).pack(anchor='w', pady=(0, 6))
-        grid = ttk.Frame(box, style='Panel.TFrame')
-        grid.pack(fill='x')
-        chosen = set(self.settings.get('languages') or ['english', 'spanish' if core.ES else 'english'])
-        self.language_vars = {}
-        codes = sorted(core.LANGUAGES, key=lambda c: (c != 'english', not core.has_voices(c), core.lang_name(c)))
-        for n, code in enumerate(codes):
-            var = tk.BooleanVar(value=code in chosen or code == 'english')
-            check = ttk.Checkbutton(grid, text=core.lang_name(code), variable=var, command=self.update_game_languages,
-                                    style='Voice.TCheckbutton' if core.has_voices(code) else 'Panel.TCheckbutton')
-            if code == 'english':
-                check.state(['disabled'])
-            check.grid(row=n // 3, column=n % 3, sticky='w', padx=(0, 12), pady=1)
-            self.language_vars[code] = var
-        self.update_game_languages(self.settings.get('game_language', 'auto'))
+    def show_welcome(self):
+        page = self.clear(0)
+        label(page, 'PORTAL 2', 40, TEXT, 'bold').pack(anchor='w', pady=(30, 0))
+        label(page, T('para PlayStation 4', 'for PlayStation 4'), 16, RED).pack(anchor='w')
+        label(page, T('Este programa pasa tu copia de Portal 2 de Steam a una PS4 con GoldHEN: la baja, '
+                      'arma lo que la consola necesita y lo sube por la red.',
+                      'This program puts your Steam copy of Portal 2 on a PS4 with GoldHEN: it downloads it, '
+                      'builds what the console needs and sends it over the network.'),
+              12, MUTED, wraplength=500).pack(anchor='w', pady=(26, 0))
+        label(page, TESTED, 10, DIM).pack(anchor='w', pady=(18, 0))
+        self.footer(page, None, T('Empezar  →', 'Start  →'), self.show_ps4)
 
-        # Install, progress, log
-        bottom = tk.Frame(self.root, bg=BG)
-        bottom.pack(fill='both', expand=True, padx=20, pady=(0, 16))
-        row = tk.Frame(bottom, bg=BG)
-        row.pack(fill='x')
-        self.install_button = ttk.Button(row, text=T('INSTALAR', 'INSTALL'), style='Big.TButton', command=self.install)
-        self.install_button.pack(side='left')
-        right = tk.Frame(row, bg=BG)
-        right.pack(side='left', fill='x', expand=True, padx=(16, 0))
-        self.status = tk.StringVar(value=T('Listo para instalar.', 'Ready to install.'))
-        tk.Label(right, textvariable=self.status, bg=BG, fg=TEXT, font=('Segoe UI', 10), anchor='w').pack(fill='x')
-        self.bar = ttk.Progressbar(right, style='Bar.Horizontal.TProgressbar', mode='determinate', maximum=1000)
-        self.bar.pack(fill='x', pady=(6, 0))
-        self.log = tk.Text(bottom, height=12, bg=PANEL, fg=MUTED, insertbackground=TEXT, relief='flat',
-                           font=('Consolas', 9), wrap='word', padx=8, pady=6)
-        scroll = ttk.Scrollbar(bottom, command=self.log.yview)
-        self.log.configure(yscrollcommand=scroll.set, state='disabled')
-        scroll.pack(side='right', fill='y', pady=(10, 0))
-        self.log.pack(fill='both', expand=True, pady=(10, 0))
+    def show_ps4(self):
+        page = self.clear(1)
+        self.heading(page, T('Tu PS4', 'Your PS4'),
+                     T('En la PS4 prendé el FTP de GoldHEN: menú de GoldHEN → Server Settings → FTP. La PC y la '
+                       'PS4 tienen que estar en la misma red.',
+                       "On the PS4 turn on GoldHEN's FTP: GoldHEN menu → Server Settings → FTP. The PC and the "
+                       'PS4 must be on the same network.'))
+        box = tk.Frame(page, bg=BG)
+        box.pack(anchor='w', pady=(30, 0))
+        label(box, T('Dirección IP', 'IP address'), 10, MUTED).pack(anchor='w', pady=(0, 4))
+        self.entry(box, self.ps4, 18)
+        row = tk.Frame(box, bg=BG)
+        row.pack(anchor='w', pady=(12, 0))
+        self.search_button = button(row, T('Buscar en la red', 'Search the network'), self.search, primary=False)
+        self.search_button.pack(side='left')
+        self.ps4_note = label(row, '', 10, MUTED)
+        self.ps4_note.pack(side='left', padx=(14, 0))
+        self.footer(page, self.show_welcome, T('Siguiente  →', 'Next  →'), self.after_ps4)
+        if not self.ps4.get():
+            self.search()
 
-    # ------------------------------------------------------------ actions
+    def after_ps4(self):
+        if not self.ps4.get().strip():
+            self.ps4_note.configure(text=T('Falta la IP de la PS4.', "The PS4's IP is missing."), fg=RED)
+            return
+        self.show_steam()
 
-    def chosen_languages(self):
-        return [c for c, v in self.language_vars.items() if v.get()]
-
-    def update_game_languages(self, keep=None):
-        choices = [('auto', T('El de la PS4 (Ajustes > Idioma)', "The PS4's (Settings > Language)"))]
-        choices += [(c, core.lang_name(c)) for c in self.chosen_languages()]
-        self.game_language_codes = [c for c, _ in choices]
-        self.game_language_box['values'] = [name for _, name in choices]
-        current = keep if isinstance(keep, str) else self.selected_game_language()
-        index = self.game_language_codes.index(current) if current in self.game_language_codes else 0
-        self.game_language_box.current(index)
-
-    def selected_game_language(self):
-        index = self.game_language_box.current() if hasattr(self, 'game_language_codes') else -1
-        return self.game_language_codes[index] if index >= 0 else 'auto'
+    def show_steam(self):
+        page = self.clear(2)
+        self.heading(page, 'Steam',
+                     T('Tu usuario de Steam, el que usás para iniciar sesión. La contraseña y el código de Steam '
+                       'Guard se escriben en la ventana de SteamCMD que se abre durante la instalación: este '
+                       'programa no los ve.',
+                       'Your Steam login name. The password and Steam Guard code go into the SteamCMD window that '
+                       'opens during the installation: this program never sees them.'))
+        box = tk.Frame(page, bg=BG)
+        box.pack(anchor='w', pady=(30, 0))
+        label(box, T('Usuario de Steam', 'Steam user'), 10, MUTED).pack(anchor='w', pady=(0, 4))
+        self.entry(box, self.steam_user, 26)
+        row = tk.Frame(page, bg=BG)
+        row.pack(anchor='w', pady=(30, 0))
+        button(row, T('Ya tengo Portal 2 bajado…', 'I already have Portal 2…'), self.pick_local, primary=False) \
+            .pack(side='left')
+        label(page, '', 10, MUTED, textvariable=self.local, wraplength=500).pack(anchor='w', pady=(8, 0))
+        self.steam_note = label(page, '', 10, RED)
+        self.steam_note.pack(anchor='w', pady=(8, 0))
+        self.footer(page, self.show_ps4, T('Siguiente  →', 'Next  →'), self.after_steam)
 
     def pick_local(self):
         folder = filedialog.askdirectory(title=T('Carpeta de Portal 2 (versión Linux, como /data/portal2/game)',
                                                  'Portal 2 folder (Linux build, laid out like /data/portal2/game)'))
         self.local.set(folder or '')
 
-    def search(self):
-        self.find_button.state(['disabled'])
-        self.ps4_note.configure(text=T('Buscando...', 'Searching...'))
-
-        def work():
-            found = core.find_ps4()
-            self.events.put(('found', found))
-        threading.Thread(target=work, daemon=True).start()
-
-    def install(self):
-        if self.busy:
-            return
-        ps4 = self.ps4.get().strip()
-        if not ps4:
-            messagebox.showinfo('Portal 2 PS4', T('Poné la IP de la PS4 o tocá Buscar.', "Enter the PS4's IP or press Search."))
-            return
+    def after_steam(self):
         if not self.steam_user.get().strip() and not self.local.get():
-            messagebox.showinfo('Portal 2 PS4', T('Poné tu usuario de Steam.', 'Enter your Steam user name.'))
+            self.steam_note.configure(text=T('Falta tu usuario de Steam.', 'Your Steam user is missing.'))
             return
-        argv = ['--ps4', ps4, '--work', WORK, '--yes',
-                '--languages', ','.join(c for c in self.chosen_languages() if c != 'english'),
-                '--game-language', self.selected_game_language()]
+        self.show_languages()
+
+    def show_languages(self):
+        page = self.clear(3)
+        self.heading(page, T('Idiomas', 'Languages'))
+        for title, voiced in ((T('CON VOCES Y TEXTOS', 'VOICES AND TEXT'), True),
+                              (T('SOLO TEXTOS Y SUBTÍTULOS · VOCES EN INGLÉS', 'TEXT AND SUBTITLES · ENGLISH VOICES'),
+                               False)):
+            label(page, title, 9, MUTED, 'bold').pack(anchor='w', pady=(12, 5))
+            grid = tk.Frame(page, bg=BG)
+            grid.pack(anchor='w')
+            codes = sorted((c for c in core.LANGUAGES if core.has_voices(c) == voiced),
+                           key=lambda c: (c != 'english', core.lang_name(c)))
+            for n, code in enumerate(codes):
+                chip = tk.Checkbutton(grid, text=SHORT.get(code, core.lang_name(code)), variable=self.language_vars[code],
+                                      indicatoron=False, relief='flat', bd=0, cursor='hand2',
+                                      font=(FONT, 9), width=12, pady=3,
+                                      bg=LINE, fg=TEXT, selectcolor=RED_DARK, activebackground='#303034',
+                                      activeforeground=TEXT, command=self.languages_changed)
+                if code == 'english':
+                    chip.configure(state='disabled', disabledforeground=TEXT)
+                chip.grid(row=n // 4, column=n % 4, padx=(0, 5), pady=2, sticky='w')
+        row = tk.Frame(page, bg=BG)
+        row.pack(anchor='w', pady=(14, 0))
+        label(row, T('El juego arranca en', 'The game starts in'), 10, MUTED).pack(side='left', padx=(0, 10))
+        self.game_language_box = ttk.Combobox(row, state='readonly', width=30, font=(FONT, 10))
+        self.game_language_box.pack(side='left')
+        self.game_language_box.bind('<<ComboboxSelected>>', lambda e: self.remember_game_language())
+        self.languages_changed()
+        self.footer(page, self.show_steam, T('Instalar  →', 'Install  →'), self.start_install)
+
+    def languages_changed(self):
+        chosen = [c for c in core.LANGUAGES if self.language_vars[c].get()]
+        self.game_codes = ['auto'] + chosen
+        self.game_language_box['values'] = [T('el idioma de la PS4', "the PS4's language")] + \
+            [core.lang_name(c) for c in chosen]
+        keep = self.game_language if self.game_language in self.game_codes else 'auto'
+        self.game_language_box.current(self.game_codes.index(keep))
+
+    def remember_game_language(self):
+        self.game_language = self.game_codes[self.game_language_box.current()]
+
+    # ------------------------------------------------------------ installation
+
+    def start_install(self):
+        if hasattr(self, 'game_language_box') and self.game_language_box.winfo_exists():
+            self.remember_game_language()
+        page = self.clear(4)
+        self.heading(page, T('Instalando', 'Installing'))
+        self.stage_rows = {}
+        rows = tk.Frame(page, bg=BG)
+        rows.pack(anchor='w', fill='x', pady=(18, 0))
+        for key, name in STAGES:
+            row = tk.Frame(rows, bg=BG)
+            row.pack(anchor='w', fill='x', pady=3)
+            mark = tk.Canvas(row, width=18, height=18, bg=BG, highlightthickness=0)
+            mark.pack(side='left')
+            text = label(row, name, 12, DIM)
+            text.pack(side='left', padx=(10, 0))
+            self.stage_rows[key] = (mark, text)
+            self.draw_mark(key, 'pending')
+        self.bar = ttk.Progressbar(page, style='Red.Horizontal.TProgressbar', mode='indeterminate', length=530)
+        self.bar.pack(anchor='w', pady=(22, 0))
+        self.bar.start(12)
+        self.detail = label(page, '', 10, MUTED, wraplength=530)
+        self.detail.pack(anchor='w', pady=(8, 0))
+        self.log_box = tk.Text(page, height=7, bg='#141416', fg=MUTED, relief='flat', font=('Consolas', 8),
+                               wrap='word', padx=6, pady=4, state='disabled')
+        bar = self.footer(page)
+        self.details_button = button(bar, T('Ver detalles', 'Show details'), self.toggle_log, primary=False)
+        self.details_button.pack(side='left')
+        self.stage = None
+        argv = ['--ps4', self.ps4.get().strip(), '--work', WORK, '--yes',
+                '--languages', ','.join(c for c in core.LANGUAGES if self.language_vars[c].get() and c != 'english'),
+                '--game-language', self.game_language]
         if self.steam_user.get().strip():
             argv += ['--steam-user', self.steam_user.get().strip()]
         if self.local.get():
             argv += ['--local', self.local.get()]
-        self.busy = True
-        self.install_button.state(['disabled'])
-        self.bar['value'] = 0
-        self.status.set(T('Instalando... (podés dejarlo solo)', 'Installing... (you can leave it alone)'))
         threading.Thread(target=self.run_core, args=(argv,), daemon=True).start()
 
+    def draw_mark(self, key, state):
+        mark, text = self.stage_rows[key]
+        mark.delete('all')
+        if state == 'done':
+            mark.create_oval(2, 2, 16, 16, fill=RED, outline=RED)
+            mark.create_line(5, 9, 8, 12, 13, 6, fill='#ffffff', width=2)
+            text.configure(fg=TEXT)
+        elif state == 'current':
+            mark.create_oval(2, 2, 16, 16, outline=RED, width=3)
+            text.configure(fg=TEXT)
+        elif state == 'failed':
+            mark.create_oval(2, 2, 16, 16, fill=RED_DARK, outline=RED)
+            mark.create_line(6, 6, 12, 12, fill='#ffffff', width=2)
+            mark.create_line(12, 6, 6, 12, fill='#ffffff', width=2)
+            text.configure(fg=RED)
+        else:
+            mark.create_oval(4, 4, 14, 14, outline=DIM, width=1)
+            text.configure(fg=DIM)
+
+    def enter_stage(self, key):
+        keys = [k for k, _ in STAGES]
+        for k in keys[:keys.index(key)]:
+            self.draw_mark(k, 'done')
+        self.stage = key
+        self.draw_mark(key, 'current')
+        self.bar.stop()
+        self.bar.configure(mode='indeterminate')
+        self.bar.start(12)
+        self.detail.configure(text='', fg=MUTED)
+
+    def toggle_log(self):
+        if self.log_box.winfo_ismapped():
+            self.log_box.pack_forget()
+            self.details_button.configure(text=T('Ver detalles', 'Show details'))
+        else:
+            self.log_box.pack(anchor='w', fill='x', pady=(10, 0))
+            self.details_button.configure(text=T('Ocultar detalles', 'Hide details'))
+
     def run_core(self, argv):
-        out = sys.stdout
-        core.GUI = True
         core.PROGRESS = lambda fraction, text: self.events.put(('progress', fraction, text))
+        core.STEP = lambda name: self.events.put(('stage', name))
         try:
             result = core.main(argv)
         except SystemExit as stop:
             result = stop.code
         except Exception as e:   # shown to the player instead of a silent stop
             result = '%s: %s' % (type(e).__name__, e)
-        out.write('\n')
+        sys.stdout.write('\n')
         self.events.put(('done', result))
-
-    # ------------------------------------------------------------ events from the worker thread
 
     def poll(self):
         try:
             while True:
                 event = self.events.get_nowait()
-                kind = event[0]
-                if kind == 'log':
+                if event[0] == 'log':
                     self.add_log(event[1])
-                    if event[1].startswith(('===', '---', '==>')):
-                        self.status.set(event[1].strip('=-> '))
-                elif kind == 'progress':
+                elif event[0] == 'stage':
+                    self.enter_stage(event[1])
+                elif event[0] == 'progress':
+                    if str(self.bar.cget('mode')) != 'determinate':
+                        self.bar.stop()
+                        self.bar.configure(mode='determinate', maximum=1000)
                     self.bar['value'] = event[1] * 1000
-                    self.status.set(T('Subiendo a la PS4: %d%%  ', 'Uploading to the PS4: %d%%  ') % (event[1] * 100)
-                                    + event[2])
-                elif kind == 'found':
-                    self.find_button.state(['!disabled'])
-                    if event[1]:
-                        self.ps4.set(event[1][0][0])
-                        self.ps4_note.configure(text=T('Encontrada: %s', 'Found: %s') % event[1][0][1][:40])
-                    else:
-                        self.ps4_note.configure(text=T('No encontrada: ¿FTP de GoldHEN prendido?',
-                                                       "Not found: is GoldHEN's FTP on?"))
-                elif kind == 'done':
-                    self.finish(event[1])
+                    self.detail.configure(text='%d%%   %s' % (event[1] * 100, event[2]))
+                elif event[0] == 'found':
+                    self.found(event[1])
+                elif event[0] == 'done':
+                    self.finished(event[1])
         except queue.Empty:
             pass
-        self.root.after(100, self.poll)
+        self.root.after(80, self.poll)
 
     def add_log(self, line):
-        self.log.configure(state='normal')
-        self.log.insert('end', line + '\n')
-        self.log.see('end')
-        self.log.configure(state='disabled')
+        if not getattr(self, 'log_box', None) or not self.log_box.winfo_exists():
+            return
+        self.log_box.configure(state='normal')
+        self.log_box.insert('end', line + '\n')
+        self.log_box.see('end')
+        self.log_box.configure(state='disabled')
+        if self.stage and str(self.bar.cget('mode')) != 'determinate':
+            self.detail.configure(text=line.strip('=-> ')[:110])
 
-    def finish(self, result):
-        self.busy = False
-        self.install_button.state(['!disabled'])
+    def finished(self, result):
+        self.bar.stop()
         if result in (None, 0):
-            self.bar['value'] = 1000
-            self.status.set(T('¡Listo! Instalá el paquete en la PS4 y abrí Portal 2 PS4.',
-                              'Done! Install the package on the PS4 and start Portal 2 PS4.'))
-            messagebox.showinfo('Portal 2 PS4', T(
-                'Listo.\n\nEn la PS4: Ajustes > Ajustes de depuración > Juego > Package Installer, instalá '
-                'Portal 2 PS4 y abrilo.',
-                'Done.\n\nOn the PS4: Settings > Debug Settings > Game > Package Installer, install '
-                'Portal 2 PS4 and start it.'))
+            self.show_done()
+            return
+        if self.stage:
+            self.draw_mark(self.stage, 'failed')
+        message = result if isinstance(result, str) else T('Falló (código %s).', 'Failed (code %s).') % result
+        self.bar.configure(mode='determinate', value=0)
+        self.detail.configure(text=message.strip(), fg=RED)
+        button(self.details_button.master, T('Reintentar', 'Retry'), self.start_install).pack(side='right')
+
+    def show_done(self):
+        page = self.clear(5)
+        label(page, T('Listo.', 'Done.'), 36, TEXT, 'bold').pack(anchor='w', pady=(30, 0))
+        label(page, T('Portal 2 ya está en tu PS4. Falta instalar el paquete:',
+                      'Portal 2 is on your PS4. Now install the package:'), 12, MUTED,
+              wraplength=520).pack(anchor='w', pady=(14, 0))
+        steps = [T('Ajustes → Ajustes de depuración → Juego → Package Installer.',
+                   'Settings → Debug Settings → Game → Package Installer.'),
+                 T('Elegí Portal 2 PS4 e instalalo.', 'Pick Portal 2 PS4 and install it.'),
+                 T('Abrilo desde la pantalla de inicio.', 'Start it from the home screen.')]
+        for n, text in enumerate(steps, 1):
+            row = tk.Frame(page, bg=BG)
+            row.pack(anchor='w', pady=(14 if n == 1 else 6, 0))
+            label(row, '%d' % n, 14, RED, 'bold').pack(side='left', padx=(0, 12))
+            label(row, text, 12, TEXT, wraplength=480).pack(side='left')
+        label(page, T('Para sumar un idioma o actualizar, abrí este programa otra vez.',
+                      'To add a language or update, open this program again.'), 10, DIM,
+              wraplength=520).pack(anchor='w', pady=(28, 0))
+        self.footer(page, None, T('Cerrar', 'Close'), self.root.destroy)
+
+    # ------------------------------------------------------------ PS4 search
+
+    def search(self):
+        self.search_button.configure(state='disabled')
+        self.ps4_note.configure(text=T('Buscando…', 'Searching…'), fg=MUTED)
+        threading.Thread(target=lambda: self.events.put(('found', core.find_ps4())), daemon=True).start()
+
+    def found(self, servers):
+        if not self.search_button.winfo_exists():
+            return
+        self.search_button.configure(state='normal')
+        if servers:
+            self.ps4.set(servers[0][0])
+            self.ps4_note.configure(text=T('PS4 encontrada', 'PS4 found'), fg=TEXT)
         else:
-            message = result if isinstance(result, str) else T('Falló (código %s).', 'Failed (code %s).') % result
-            self.add_log(message)
-            self.status.set(T('No se pudo terminar: mirá el registro.', 'Could not finish: see the log.'))
-            messagebox.showwarning('Portal 2 PS4', message.strip())
+            self.ps4_note.configure(text=T('No la encontré: ¿está prendido el FTP?', 'Not found: is the FTP on?'),
+                                    fg=RED)
 
 
 def main():
@@ -327,6 +451,10 @@ def main():
         except (AttributeError, OSError):
             pass
     root = tk.Tk()
+    try:
+        root.iconphoto(True, tk.PhotoImage(file=os.path.join(HERE, 'launcher_icon.png')))
+    except tk.TclError:
+        pass
     Launcher(root)
     root.mainloop()
 

@@ -33,16 +33,40 @@ Measured performance (in-game FPS counter):
 
 ## Features
 
-- **The real game**: Valve's own code, menus, maps, saves and chapter select.
-- **DualShock 4**: PlayStation button glyphs on screen and in the controller options, rumble, and
-  GLaDOS's lines as PotatOS, the portal gun and hint sounds through the **controller speaker**.
-- **Split-screen co-op**: Co-op in the main menu goes straight to split screen with two DualShock 4.
-- **Languages**: voices and text in English, Spanish, French, German and Russian; text and subtitles in
-  Italian, Portuguese, Polish, Japanese, Chinese, Korean and more (English voices). The game follows the
-  PS4's system language or one you fix.
-- **5.1 surround sound** and Miles MP3 voices.
-- **Offline menus**: online-only options (Steam store, workshop, online co-op) are hidden.
-- **Uses the whole console**: the game's threads spread over the CPU cores, profile-guided optimized build.
+What this port adds on top of the game, all of it working on the console:
+
+**Running the game**
+- Valve's Linux binaries recompiled ahead of time for the PS4's CPU (no emulation at run time), with
+  profile-guided optimization and the hot code packed together.
+- Rendering through DXVK (Direct3D 9 → Vulkan) and Mesa RADV on the PS4's GPU, 1080p, VSync, frames
+  flipped by the GPU.
+- Every CPU core used: the game's threads run in parallel, with a separate render thread.
+- Memory management made for the console: split-screen co-op no longer runs out of memory.
+- Frame-rate counter on screen (`+cl_showfps 0` in `launch.args` hides it).
+
+**DualShock 4**
+- PlayStation button glyphs everywhere (Portal 2's own PS3 artwork, with the DualShock 4 OPTIONS and
+  touchpad), and the PS3 layout in the controller options.
+- Rumble.
+- Controller speaker: GLaDOS's lines as PotatOS, the portal gun and the hint sounds come out of the pad.
+
+**Co-op**
+- Co-op in the main menu goes straight to split screen with two DualShock 4, each with its own sticks.
+
+**Sound and languages**
+- 5.1 surround through the PS4's 8-channel output, Portal 2's MP3 voices.
+- Voices and text in English, Spanish, French, German and Russian; text and subtitles in 22 more
+  languages with English voices.
+- The game starts in the PS4's system language, or in the one you fix in the installer.
+
+**Menus**
+- Online-only entries (Steam store, workshop and community test chambers, online co-op, web comic) are
+  hidden; the game's own files stay untouched (the changes ship as an extra archive).
+
+**Installer**
+- A window that finds the PS4, downloads the exact Portal 2 version with SteamCMD, checks the files,
+  builds the game files in WSL and uploads everything; it resumes where it stopped and only redoes what
+  changed.
 
 ## What you need
 
@@ -53,10 +77,12 @@ Measured performance (in-game FPS counter):
 
 ## Install
 
+![The installer](docs/installer.png)
+
 1. From **Releases**, download `Portal2-PS4.pkg` and `Portal2-PS4-Installer-Windows.exe` and put both in
    the same folder.
-2. Open the installer. Press **Search** to find the PS4, type your Steam user name, tick your languages and
-   press **INSTALL**. It:
+2. Open the installer and follow its four steps: **PS4** (it finds the console by itself), **Steam** (your
+   user name), **Languages** and **Install**. It:
    - downloads Portal 2 with **SteamCMD**, Valve's official tool (SteamCMD opens its own window for your
      password and Steam Guard code; the installer never sees them);
    - installs **WSL** (Ubuntu 24.04) if needed and builds the game files from your copy
