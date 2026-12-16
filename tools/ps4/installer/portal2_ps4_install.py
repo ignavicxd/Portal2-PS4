@@ -841,7 +841,7 @@ def main(argv=None):
                                    last.get('steam_user'))
         if not user:
             sys.exit(T('Hace falta el usuario de Steam.', 'A Steam login name is needed.'))
-    save_settings(a.work, {'ps4': host or last.get('ps4'), 'steam_user': user or last.get('steam_user'),
+    save_settings(a.work, {**last, 'ps4': host or last.get('ps4'), 'steam_user': user or last.get('steam_user'),
                            'languages': languages, 'game_language': game_language,
                            'steamcmd': a.steamcmd or last.get('steamcmd')})
 
