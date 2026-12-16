@@ -1,0 +1,8 @@
+#!/bin/sh
+# The lifter expects LLVM's objdump (the default `objdump` on macOS). On Linux
+# the Makefile puts this directory first on PATH.
+for candidate in llvm-objdump llvm-objdump-20 llvm-objdump-19 llvm-objdump-18; do
+    if command -v "$candidate" >/dev/null 2>&1; then exec "$candidate" "$@"; fi
+done
+echo "objdump wrapper: install LLVM (apt install llvm)" >&2
+exit 127
