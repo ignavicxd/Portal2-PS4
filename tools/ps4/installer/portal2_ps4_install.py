@@ -129,16 +129,41 @@ def T(es, en):
     return es if ES else en
 
 
+# Set by the window front end (launcher.py): no console to type into, a progress callback, prompts answered yes.
+GUI = False
+AUTO_YES = False
+PROGRESS = None          # PROGRESS(fraction 0..1, text) during uploads
+
+
+def no_window():
+    """Process flags that keep a helper program from opening a console window under the windowed launcher."""
+    return {'creationflags': 0x08000000} if GUI and platform.system() == 'Windows' else {}   # CREATE_NO_WINDOW
+
+
+def run_logged(command):
+    """Runs a helper and copies its output, line by line, to say(); returns its exit code."""
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **no_window())
+    for raw in process.stdout:
+        line = raw.decode('utf-8', 'replace').rstrip()
+        if line:
+            say(line)
+    return process.wait()
+
+
 def say(*a):
     print(*a, flush=True)
 
 
 def ask(prompt, default=None):
+    if GUI:
+        sys.exit(T('Falta un dato: %s', 'Missing an answer: %s') % prompt)
     s = input('%s%s: ' % (prompt, ' [%s]' % default if default else '')).strip()
     return s or default
 
 
 def yes(prompt, default=True):
+    if GUI or AUTO_YES:
+        return True if AUTO_YES else default
     hint = (T('S/n', 'Y/n') if default else T('s/N', 'y/N'))
     s = input('%s [%s]: ' % (prompt, hint)).strip().lower()
     return default if not s else s[0] in 'sy'
@@ -192,7 +217,7 @@ def steamcmd_path(work, saved=None):
         os.chmod(path, 0o755)
     # Its first run only updates SteamCMD itself: do it now, before any login prompt.
     say(T('SteamCMD se actualiza (solo la primera vez)...', 'SteamCMD updates itself (first time only)...'))
-    subprocess.call([path, '+quit'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.call([path, '+quit'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **no_window())
     return path
 
 
@@ -209,10 +234,16 @@ def steamcmd_download(exe, user, depots, what):
         command += ['+download_depot', str(APP_ID), str(depot), manifest]
     command.append('+quit')
     say('\n--- %s: SteamCMD ---' % what)
-    say(T('Si SteamCMD pide tu contraseña o el código de Steam Guard, escribilo ahí.',
-          'If SteamCMD asks for your password or Steam Guard code, type it there.'))
+    if GUI:
+        say(T('SteamCMD se abre en otra ventana: si pide tu contraseña o el código de Steam Guard, escribilo ahí.',
+              'SteamCMD opens in another window: if it asks for your password or Steam Guard code, type it there.'))
+    else:
+        say(T('Si SteamCMD pide tu contraseña o el código de Steam Guard, escribilo ahí.',
+              'If SteamCMD asks for your password or Steam Guard code, type it there.'))
+    # Under the windowed launcher SteamCMD gets a console of its own, where the player types.
+    own_console = {'creationflags': 0x00000010} if GUI and platform.system() == 'Windows' else {}   # CREATE_NEW_CONSOLE
     for attempt in range(3):
-        code = subprocess.call(command)
+        code = subprocess.call(command, **own_console)
         if code >= 0 and code < 128:   # a crash shows up as a signal or 128+signal: try once more
             return code
         say(T('SteamCMD se cerró de golpe; lo abro otra vez.', 'SteamCMD crashed; starting it again.'))
@@ -595,8 +626,11 @@ def upload(host, uploads, force=False):
                 console.open()
         done += size
         speed = sent / 1e6 / max(time.time() - started, 0.001)
-        print('\r  %3d%%  %d/%d  %.1f MB/s   ' % (done * 100 // max(total, 1), index, len(uploads), speed),
-              end='', flush=True)
+        if PROGRESS:
+            PROGRESS(done / max(total, 1), '%d/%d  %.1f MB/s' % (index, len(uploads), speed))
+        else:
+            print('\r  %3d%%  %d/%d  %.1f MB/s   ' % (done * 100 // max(total, 1), index, len(uploads), speed),
+                  end='', flush=True)
     console.close()
     say(T('\nListo (%d archivos ya estaban en la PS4).', '\nDone (%d files were already on the PS4).') % kept)
 
@@ -623,7 +657,7 @@ def wsl_path(path):
 
 def wsl_distros():
     try:
-        out = subprocess.run(['wsl.exe', '-l', '-q'], capture_output=True, timeout=60).stdout
+        out = subprocess.run(['wsl.exe', '-l', '-q'], capture_output=True, timeout=60, **no_window()).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     text = out.decode('utf-16-le', 'ignore') if b'\0' in out else out.decode('utf-8', 'ignore')
@@ -703,7 +737,7 @@ def build_game_files(work, game_dirs, out, jobs=None):
         cmd = ['wsl.exe', '-d', WSL_DISTRO, '-u', 'root', '--', 'bash', wsl_path(script)]
     else:
         cmd = (['bash'] if os.geteuid() == 0 else ['sudo', 'bash']) + [script]
-    if subprocess.call(cmd) != 0 or not os.path.isfile(os.path.join(out, 'game.so')):
+    if run_logged(cmd) != 0 or not os.path.isfile(os.path.join(out, 'game.so')):
         sys.exit(T('\nNo se pudieron armar los archivos del juego (mirá el mensaje de arriba). Volvé a abrir el\n'
                    'instalador para reintentar.',
                    '\nThe game files could not be built (see the message above). Run the installer again to retry.'))
@@ -730,7 +764,8 @@ def find_pkg(explicit):
 
 # ---------------------------------------------------------------- main
 
-def main():
+def main(argv=None):
+    global AUTO_YES
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--ps4', help='PS4 IP address (GoldHEN FTP on port %d)' % FTP_PORT)
     ap.add_argument('--steam-user', help='Steam login name (the password is typed into SteamCMD)')
@@ -746,7 +781,9 @@ def main():
     ap.add_argument('--check-only', action='store_true', help='download/check, do not upload')
     ap.add_argument('--rebuild', action='store_true', help='build the game files again even if they are up to date')
     ap.add_argument('--jobs', type=int, help='compiler jobs for the game files (default: all cores)')
-    a = ap.parse_args()
+    ap.add_argument('--yes', action='store_true', help='answer yes to every question (upload the package...)')
+    a = ap.parse_args(argv)
+    AUTO_YES = AUTO_YES or a.yes
 
     say(T('Portal 2 para PS4: instalador de los archivos del juego\n',
           'Portal 2 for PS4: game files installer\n'))

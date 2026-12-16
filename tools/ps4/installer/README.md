@@ -1,7 +1,8 @@
 # PC installer
 
-`portal2_ps4_install.py` (Python 3.8+, standard library only; released as a single `.exe` by
-`.github/workflows/ps4-installer.yml`):
+`launcher.py` is the window (released as `Portal2-PS4-Installer-Windows.exe`); `portal2_ps4_install.py` does the
+work and also runs from a terminal (Python 3.8+, standard library only). Built by
+`.github/workflows/ps4-installer.yml`. Steps:
 
 1. finds the PS4 (GoldHEN FTP, port 2121);
 2. asks the languages and the game's start language;
