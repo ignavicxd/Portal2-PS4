@@ -233,9 +233,22 @@ static int play(const char *wave, float volume, int voice) {
     return 1;
 }
 
+// Split screen (runtime/sdl_input.c): the sound could be either player's and the speaker port is
+// player 1's pad, so player 2's portal gun sounded on pad 1. The TV plays them, as on the PC.
+extern _Atomic uint64_t rt_ps4_second_player_ticks;
+static int split_screen(void) {
+    uint64_t last = rt_ps4_second_player_ticks;
+    return last && SDL_GetTicks64() - last < 2000;
+}
+
 // Native override (see top). 1: handled here (the original already ran), 0: run the original.
 int rt_native_pad_speaker_sound(CPU *c, uint32_t entry) {
     if (inside) return 0;   // our own call of the original below
+    if (split_screen()) {
+        static int told;
+        if (!told) { told = 1; fprintf(stderr, "[pad speaker] split screen: sounds left on the TV\n"); }
+        return 0;
+    }
     int s = atomic_load(&state);
     if (s == 2) return 0;
     uint32_t name = R32(c->esp + 8), params = R32(c->esp + 16);

@@ -373,10 +373,15 @@ static int ps4_rumble(PadRumble *r, float strength, uint32_t length) {
 // +0xc byte rumbling, +0x18 device id (-1: free). For userId 1-3 with a pad in that slot
 // this does what the original does, on that slot; otherwise the original runs (slot 0).
 int rt_native_pad_rumble(CPU *c, uint32_t entry);
+// Split screen is on while the game keeps sending rumble (zeros included, every frame) to a
+// second player: runtime/ps4/pad_speaker.c then leaves its sounds on the TV, since the pad
+// speaker cannot tell which player a sound belongs to.
+_Atomic uint64_t rt_ps4_second_player_ticks;
 int rt_native_pad_rumble(CPU *c, uint32_t entry) {
     (void)entry;
     uint32_t self = R32(c->esp + 4);
     int32_t user = (int32_t)R32(c->esp + 16);
+    if (user >= 1 && user < 4) rt_ps4_second_player_ticks = SDL_GetTicks64();
     float left = RF(c->esp + 8), right = RF(c->esp + 12);
     // Logged: the first 40 non-zero requests (zeros come every frame for every player).
     static int logged;
